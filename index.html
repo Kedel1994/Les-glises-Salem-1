@@ -2,8 +2,9 @@
 <html lang="fr">
 <head>
 <meta charset="UTF-8"/>
+<meta name="robots" content="noindex, nofollow"/>
 <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
-<title>Les Églises Salem v3.0</title>
+<title>Les Églises Salem v4.0</title>
 <style>
 *{margin:0;padding:0;box-sizing:border-box;}
 body{background:#080F18;font-family:Georgia,'Times New Roman',serif;color:#F0EAD8;}
@@ -22,16 +23,27 @@ select option{background:#111D2B;color:#F0EAD8;}
 <script type="module">
 import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import{getDatabase,ref,set,get,onValue,remove}from"https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+import{getAuth,signInWithEmailAndPassword,signOut,onAuthStateChanged,sendPasswordResetEmail,createUserWithEmailAndPassword,updatePassword,reauthenticateWithCredential,EmailAuthProvider}from"https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 const FC={apiKey:"AIzaSyDsFMzd8U-9Y2Khqz7BBGIa_OOT5qeYmmM",authDomain:"les-eglises-salem.firebaseapp.com",projectId:"les-eglises-salem",storageBucket:"les-eglises-salem.firebasestorage.app",messagingSenderId:"952025181250",appId:"1:952025181250:web:5fda04e2cc4958e24ad1db",databaseURL:"https://les-eglises-salem-default-rtdb.firebaseio.com"};
-const app=initializeApp(FC);const db=getDatabase(app);
-window.__FB={db,ref,set,get,onValue,remove};
+const app=initializeApp(FC);const db=getDatabase(app);const auth=getAuth(app);
+let secAuth=null;
+const getSec=()=>{if(!secAuth){secAuth=getAuth(initializeApp(FC,"secondary"));}return secAuth;};
+window.__FB={db,ref,set,get,onValue,remove,auth,
+  signIn:(e,p)=>signInWithEmailAndPassword(auth,e,p),
+  signOut:()=>signOut(auth),
+  onAuth:cb=>onAuthStateChanged(auth,cb),
+  resetPw:e=>sendPasswordResetEmail(auth,e),
+  changePw:async(o,n)=>{const u=auth.currentUser;if(!u||!u.email)throw new Error("Non connecté");await reauthenticateWithCredential(u,EmailAuthProvider.credential(u.email,o));await updatePassword(u,n);},
+  createAccount:async(email,pw)=>{const a=getSec();const c=await createUserWithEmailAndPassword(a,email,pw);const uid=c.user.uid;await signOut(a);return uid;}
+};
 window.dispatchEvent(new Event("fb-ok"));
 </script>
 <script type="text/babel">
 const{useState,useEffect,useCallback,useRef}=React;
-const VER="3.0";
+const VER="4.0";
 const VERSET="« Je bâtirai mon Église » — Matthieu 16v18";
-const MPW="pastoral2025";
+const ADMIN_UID="hWStqh5oNEcdWD4BP6DF3vxtdrz1";
+const MAIL_DOMAIN="eglises-salem.app";
 const C={gold:"#C9A84C",gD:"#8A6A28",gL:"#E8C97A",bg:"#080F18",bg2:"#0E1A28",bg3:"#162236",bg4:"#1D2E42",w:"#F0EAD8",gray:"#7A8FA8",gL2:"#A0B0C4",ok:"#2EAA72",err:"#CC4455",blue:"#3A8FD4",ora:"#E07830"};
 const POSIT=["Membre","Diacre","Pasteur","Ancien","Prédicateur","Resp. de groupe","Resp. de ministère","Secrétaire","Trésorier"];
 const SANG=["A+","A-","B+","B-","AB+","AB-","O+","O-","Inconnu"];
@@ -43,9 +55,23 @@ const SRVT=["Culte du dimanche","Culte de semaine","École du dimanche","Prière
 const fb=()=>window.__FB;
 const dbr=p=>fb().ref(fb().db,p);
 const fGet=async p=>{try{const s=await fb().get(dbr(p));return s.exists()?s.val():null;}catch{return null;}};
-const fSet=async(p,v)=>{try{await fb().set(dbr(p),v);}catch{}};
-const fDel=async p=>{try{await fb().remove(dbr(p));}catch{}};
-const fSub=(p,cb)=>{fb().onValue(dbr(p),s=>cb(s.exists()?s.val():null));return()=>{};};
+const notifyErr=m=>window.dispatchEvent(new CustomEvent("salem-error",{detail:m}));
+const fSet=async(p,v)=>{try{await fb().set(dbr(p),v===undefined?null:JSON.parse(JSON.stringify(v)));}catch(e){notifyErr("Enregistrement refusé ou impossible ("+(e&&e.code?e.code:"erreur")+")");throw e;}};
+const fDel=async p=>{try{await fb().remove(dbr(p));}catch(e){notifyErr("Suppression refusée ou impossible");throw e;}};
+const fSub=(p,cb,errCb)=>{try{return fb().onValue(dbr(p),s=>cb(s.exists()?s.val():null),e=>{if(errCb)errCb(e);});}catch(e){return()=>{};}};
+const clearCaches=()=>{try{Object.keys(localStorage).filter(k=>k.startsWith("eg_")||k==="m_cfg").forEach(k=>localStorage.removeItem(k));}catch(e){}};
+async function provisionChurch(egId,code){
+  if(!code||code.length<6)throw new Error("Le code d'accès doit contenir au moins 6 caractères.");
+  const email=egId+"_"+Date.now().toString(36)+"@"+MAIL_DOMAIN;
+  const uid=await fb().createAccount(email,code);
+  return{uid,email};
+}
+async function applyChurchCode(cfg,saveCfg,eg,newCode){
+  const{uid:ownerUid,email}=await provisionChurch(eg.id,newCode);
+  await fSet("eglises/"+eg.id+"/ownerUid",ownerUid);
+  await fSet("public/eglises/"+eg.id,{nom:eg.nom,authEmail:email});
+  await saveCfg({...cfg,eglises:cfg.eglises.map(e=>e.id===eg.id?{...e,code:newCode,authEmail:email}:e)});
+}
 const ls={g:(k,d=null)=>{try{const v=localStorage.getItem(k);return v?JSON.parse(v):d;}catch{return d;}},s:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));}catch{}}};
 const uid=()=>"id_"+Date.now()+"_"+Math.random().toString(36).slice(2,6);
 const genPw=()=>{const w=["grace","gloire","amen","paix","joie","lumiere","force","foi","espoir","salem"];return w[Math.floor(Math.random()*w.length)]+(1000+Math.floor(Math.random()*9000));};
@@ -86,31 +112,57 @@ const BDel=({onClick})=><button onClick={onClick} style={{padding:"4px 8px",back
 const ChampsC=({form,set})=>{const f=useCallback(e=>set(p=>({...p,[e.target.name]:e.target.value})),[set]);return<><div style={{borderTop:`1px solid ${C.gold}22`,margin:"6px 0 10px",paddingTop:10,fontSize:10,color:C.gold,fontWeight:700,letterSpacing:1}}>CONTACT & ÉTAT CIVIL</div><G3><Inp label="Téléphone" value={form.tel} name="tel" onChange={f} placeholder="509-XXXX-XXXX"/><Inp label="Email" value={form.email} name="email" onChange={f} type="email"/><Sel label="État civil" value={form.etatCivil} name="etatCivil" onChange={f} options={MATRI}/></G3><G2><Inp label="Personne à contacter" value={form.persContact} name="persContact" onChange={f}/><Inp label="Tél. contact" value={form.telContact} name="telContact" onChange={f} placeholder="509-XXXX-XXXX"/></G2></>;};
 
 function useOnline(){const[on,setOn]=useState(navigator.onLine);useEffect(()=>{const a=()=>setOn(true);const b=()=>setOn(false);window.addEventListener("online",a);window.addEventListener("offline",b);return()=>{window.removeEventListener("online",a);window.removeEventListener("offline",b);};},[]);return on;}
-function useEgData(egId){const[data,setD]=useState(null);const online=useOnline();useEffect(()=>{if(!egId)return;const c=ls.g("eg_"+egId);if(c)setD(c);const u=fSub("eglises/"+egId+"/data",v=>{const d=v||egVide();setD(d);ls.s("eg_"+egId,d);});return u;},[egId]);const save=useCallback(async nd=>{setD(nd);ls.s("eg_"+egId,nd);await fSet("eglises/"+egId+"/data",nd);},[egId]);return{data,save,online};}
-function useMaster(){const[cfg,setCR]=useState(null);const online=useOnline();useEffect(()=>{const c=ls.g("m_cfg");if(c)setCR(c);const u=fSub("master",v=>{const d=v||{password:MPW,eglises:[]};setCR(d);ls.s("m_cfg",d);});return u;},[]);const saveCfg=useCallback(async nc=>{setCR(nc);ls.s("m_cfg",nc);await fSet("master",nc);},[]);return{cfg,saveCfg,online};}
+function useEgData(egId){const[data,setD]=useState(null);const online=useOnline();useEffect(()=>{if(!egId)return;const c=ls.g("eg_"+egId);if(c)setD(c);const u=fSub("eglises/"+egId+"/data",v=>{const d=v||egVide();setD(d);ls.s("eg_"+egId,d);},()=>{setD(p=>p||egVide());notifyErr("Accès refusé aux données de cette église.");});return u;},[egId]);const save=useCallback(async nd=>{setD(nd);ls.s("eg_"+egId,nd);try{await fSet("eglises/"+egId+"/data",nd);}catch(e){}},[egId]);return{data,save,online};}
+function useMaster(){const[cfg,setCR]=useState(null);const online=useOnline();useEffect(()=>{const c=ls.g("m_cfg");if(c)setCR(c);const u=fSub("master",v=>{const d=v||{eglises:[]};const n={...d,eglises:(d.eglises||[]).map(e=>({...e,code:e.code||e.password||""}))};delete n.password;setCR(n);ls.s("m_cfg",n);},()=>notifyErr("Accès refusé au système mère."));return u;},[]);const saveCfg=useCallback(async nc=>{const clean={...nc,eglises:(nc.eglises||[]).map(e=>{const x={...e};delete x.password;return x;})};delete clean.password;setCR(clean);ls.s("m_cfg",clean);await fSet("master",clean);},[]);return{cfg,saveCfg,online};}
 
 function Splash(){return<div style={{minHeight:"100vh",background:C.bg,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16}}><svg width="52" height="52" viewBox="0 0 52 52" fill="none"><rect x="21" y="4" width="10" height="44" rx="5" fill={C.gold}/><rect x="4" y="19" width="44" height="10" rx="5" fill={C.gold}/></svg><div style={{fontSize:19,fontWeight:800,color:C.gold,letterSpacing:3}}>LES ÉGLISES SALEM</div><div style={{display:"flex",alignItems:"center",gap:8,color:C.gray,fontSize:12}}><div style={{width:15,height:15,border:`2px solid ${C.gold}`,borderTopColor:"transparent",borderRadius:"50%"}} className="spin"/>Connexion au cloud...</div><div style={{fontSize:9,color:C.gray}}>v{VER}</div></div>;}
 
-function Login({masterPw,egCfg,onMaster,onEglise}){
-  const[pass,setPass]=useState("");const[show,setShow]=useState(false);const[err,setErr]=useState(false);
+function Login({egCfg,onSuccess}){
+  const[email,setEmail]=useState("");const[pass,setPass]=useState("");const[show,setShow]=useState(false);
+  const[err,setErr]=useState("");const[info,setInfo]=useState("");const[busy,setBusy]=useState(false);
   const isEg=!!egCfg;
-  const go=()=>{const ok=isEg?(pass===egCfg.password):(pass===masterPw);if(ok){isEg?onEglise():onMaster();}else{setErr(true);setTimeout(()=>setErr(false),2000);}};
+  const go=async()=>{
+    setErr("");setInfo("");
+    const mail=isEg?egCfg.authEmail:email.trim();
+    if(!mail||!pass){setErr(isEg?"Entrez votre code d'accès.":"Entrez votre e-mail et votre mot de passe.");return;}
+    setBusy(true);
+    try{
+      const cred=await fb().signIn(mail,pass);
+      if(!isEg&&cred.user.uid!==ADMIN_UID){await fb().signOut();setErr("Ce compte n'a pas accès au système mère.");}
+      else onSuccess(cred.user);
+    }catch(e){setErr(isEg?"Code incorrect.":"E-mail ou mot de passe incorrect.");}
+    setBusy(false);
+  };
+  const reset=async()=>{
+    setErr("");setInfo("");
+    if(!email.trim()){setErr("Entrez d'abord votre e-mail.");return;}
+    try{await fb().resetPw(email.trim());setInfo("Si ce compte existe, un e-mail de réinitialisation a été envoyé.");}catch(e){setErr("Envoi impossible pour le moment.");}
+  };
   return<div style={{minHeight:"100vh",background:C.bg,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}><div style={{width:"100%",maxWidth:390,background:`linear-gradient(160deg,${C.bg2},${C.bg3})`,border:`1px solid ${C.gold}66`,borderRadius:22,padding:"40px 32px",boxShadow:`0 0 100px ${C.gold}15`,textAlign:"center"}}>
   <svg width="48" height="48" viewBox="0 0 48 48" fill="none" style={{marginBottom:9}}><rect x="19" y="4" width="10" height="40" rx="5" fill={C.gold}/><rect x="4" y="17" width="40" height="10" rx="5" fill={C.gold}/></svg>
-  {isEg?(<><div style={{fontSize:9,color:C.gray,letterSpacing:3,marginBottom:3}}>SYSTÈME DE GESTION</div>{egCfg.photo&&<img src={egCfg.photo} alt="" style={{width:64,height:64,borderRadius:12,objectFit:"cover",margin:"7px auto",display:"block",border:`2px solid ${C.gold}44`}}/>}<div style={{fontSize:17,fontWeight:800,color:C.gold,letterSpacing:2,marginBottom:4,lineHeight:1.2}}>{egCfg.nom}</div></>):(<><div style={{fontSize:9,color:C.gray,letterSpacing:3,marginBottom:3}}>PASTEUR RESPONSABLE</div><div style={{fontSize:10,color:C.gL2,letterSpacing:3,marginBottom:3}}>LES ÉGLISES DE DIEU</div><div style={{fontSize:22,fontWeight:800,color:C.gold,letterSpacing:4,marginBottom:4}}>SALEM</div></>)}
-  <div style={{fontSize:9,color:C.gray,fontStyle:"italic",marginBottom:24,lineHeight:1.6}}>{VERSET}</div>
-  <div style={{textAlign:"left",marginBottom:5}}><label style={lS}>{isEg?"MOT DE PASSE — ÉGLISE":"MOT DE PASSE — SYSTÈME MÈRE"}</label><div style={{position:"relative"}}><input type={show?"text":"password"} value={pass} onChange={e=>setPass(e.target.value)} onKeyDown={e=>e.key==="Enter"&&go()} placeholder="••••••••" style={{...iS,border:`1px solid ${err?C.err:C.gold}55`,paddingRight:40,letterSpacing:3,fontSize:14,textAlign:"center"}}/><button onClick={()=>setShow(s=>!s)} style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",background:"transparent",border:"none",color:C.gray,cursor:"pointer",fontSize:13}}>{show?"🙈":"👁"}</button></div></div>
-  {err&&<div style={{color:C.err,fontSize:11,marginBottom:7,fontWeight:700}}>⚠ Mot de passe incorrect</div>}
-  <button onClick={go} style={{width:"100%",marginTop:12,padding:"12px",background:`linear-gradient(135deg,${C.gD},${C.gold})`,color:C.bg,border:"none",borderRadius:10,fontWeight:800,fontSize:14,cursor:"pointer",fontFamily:"Georgia,serif",letterSpacing:2,boxShadow:`0 5px 20px ${C.gold}28`,marginBottom:12}}>CONNEXION</button>
-  {!isEg&&<div style={{fontSize:9,color:`${C.gray}88`}}>Mot de passe par défaut : <span style={{color:C.gold}}>pastoral2025</span> · v{VER}</div>}
+  {isEg?(<><div style={{fontSize:9,color:C.gray,letterSpacing:3,marginBottom:3}}>SYSTÈME DE GESTION</div><div style={{fontSize:17,fontWeight:800,color:C.gold,letterSpacing:2,margin:"6px 0 4px",lineHeight:1.2}}>{egCfg.nom}</div></>):(<><div style={{fontSize:9,color:C.gray,letterSpacing:3,marginBottom:3}}>ADMINISTRATEUR</div><div style={{fontSize:10,color:C.gL2,letterSpacing:3,marginBottom:3}}>LES ÉGLISES DE DIEU</div><div style={{fontSize:22,fontWeight:800,color:C.gold,letterSpacing:4,marginBottom:4}}>SALEM</div></>)}
+  <div style={{fontSize:9,color:C.gray,fontStyle:"italic",marginBottom:22,lineHeight:1.6}}>{VERSET}</div>
+  {!isEg&&<div style={{textAlign:"left",marginBottom:10}}><label style={lS}>E-MAIL</label><input type="email" value={email} onChange={e=>setEmail(e.target.value)} onKeyDown={e=>e.key==="Enter"&&go()} placeholder="votre@email.com" autoComplete="username" style={iS}/></div>}
+  <div style={{textAlign:"left",marginBottom:5}}><label style={lS}>{isEg?"CODE D'ACCÈS":"MOT DE PASSE"}</label><div style={{position:"relative"}}><input type={show?"text":"password"} value={pass} onChange={e=>setPass(e.target.value)} onKeyDown={e=>e.key==="Enter"&&go()} placeholder="••••••••" autoComplete={isEg?"off":"current-password"} style={{...iS,border:`1px solid ${err?C.err:C.gold}55`,paddingRight:40,letterSpacing:isEg?3:1,fontSize:14,textAlign:isEg?"center":"left"}}/><button onClick={()=>setShow(s=>!s)} style={{position:"absolute",right:10,top:"50%",transform:"translateY(-50%)",background:"transparent",border:"none",color:C.gray,cursor:"pointer",fontSize:13}}>{show?"🙈":"👁"}</button></div></div>
+  {err&&<div style={{color:C.err,fontSize:11,marginBottom:7,fontWeight:700}}>⚠ {err}</div>}
+  {info&&<div style={{color:C.ok,fontSize:11,marginBottom:7,fontWeight:700}}>{info}</div>}
+  <button onClick={go} disabled={busy} style={{width:"100%",marginTop:12,padding:"12px",background:`linear-gradient(135deg,${C.gD},${C.gold})`,color:C.bg,border:"none",borderRadius:10,fontWeight:800,fontSize:14,cursor:busy?"wait":"pointer",opacity:busy?.7:1,fontFamily:"Georgia,serif",letterSpacing:2,boxShadow:`0 5px 20px ${C.gold}28`,marginBottom:12}}>{busy?"CONNEXION…":"CONNEXION"}</button>
+  {!isEg&&<button onClick={reset} style={{background:"transparent",border:"none",color:C.gray,fontSize:10,cursor:"pointer",textDecoration:"underline",fontFamily:"inherit"}}>Mot de passe oublié ?</button>}
+  <div style={{fontSize:9,color:`${C.gray}88`,marginTop:10}}>v{VER}</div>
   </div></div>;
 }
 
-function ChgPass({actuel,onSave,onClose}){
-  const[a,setA]=useState("");const[n,setN]=useState("");const[c,setC]=useState("");const[err,setE]=useState("");const[ok,setOk]=useState(false);
-  const go=()=>{if(a!==actuel){setE("Ancien mot de passe incorrect.");return;}if(n.length<6){setE("Minimum 6 caractères.");return;}if(n!==c){setE("Les mots de passe ne correspondent pas.");return;}onSave(n);setOk(true);};
+function ChgPass({onSave,onClose}){
+  const[a,setA]=useState("");const[n,setN]=useState("");const[c,setC]=useState("");const[err,setE]=useState("");const[ok,setOk]=useState(false);const[busy,setBusy]=useState(false);
+  const go=async()=>{
+    if(n.length<8){setE("Minimum 8 caractères.");return;}
+    if(n!==c){setE("Les mots de passe ne correspondent pas.");return;}
+    setBusy(true);
+    try{await onSave(a,n);setOk(true);setE("");}catch(e){setE("Ancien mot de passe incorrect ou connexion impossible.");}
+    setBusy(false);
+  };
   return<Modl title="Changer le mot de passe" onClose={onClose}>{ok?<div style={{textAlign:"center",padding:"16px 0"}}><div style={{fontSize:32,marginBottom:8}}>✅</div><div style={{color:C.ok,fontWeight:700,marginBottom:12}}>Mot de passe changé !</div><Btn onClick={onClose}>Fermer</Btn></div>
-  :<><Inp label="Ancien mot de passe" value={a} onChange={e=>setA(e.target.value)} type="password"/><Inp label="Nouveau mot de passe" value={n} onChange={e=>setN(e.target.value)} type="password" placeholder="Minimum 6 caractères"/><Inp label="Confirmer" value={c} onChange={e=>setC(e.target.value)} type="password"/>{err&&<div style={{color:C.err,fontSize:11,marginBottom:8,fontWeight:700}}>⚠ {err}</div>}<div style={{display:"flex",gap:8,marginTop:6}}><Btn onClick={go}>✓ CHANGER</Btn><Btn onClick={onClose} v="outline">ANNULER</Btn></div></>}
+  :<><Inp label="Ancien mot de passe" value={a} onChange={e=>setA(e.target.value)} type="password"/><Inp label="Nouveau mot de passe" value={n} onChange={e=>setN(e.target.value)} type="password" placeholder="Minimum 8 caractères"/><Inp label="Confirmer" value={c} onChange={e=>setC(e.target.value)} type="password"/>{err&&<div style={{color:C.err,fontSize:11,marginBottom:8,fontWeight:700}}>⚠ {err}</div>}<div style={{display:"flex",gap:8,marginTop:6}}><Btn onClick={go} disabled={busy}>✓ CHANGER</Btn><Btn onClick={onClose} v="outline">ANNULER</Btn></div></>}
   </Modl>;
 }
 
@@ -118,7 +170,7 @@ function ModalLien({eg,onClose}){
   const base=window.location.href.replace(/[?#].*/,"");
   const lien=`${base}?eglise=${eg.id}`;
   const[c1,setC1]=useState(false);const[c2,setC2]=useState(false);
-  const tout=`⛪ ${eg.nom}\n\n🔗 Lien d'accès :\n${lien}\n\n🔑 Code d'accès : ${eg.password}\n\n📱 Instructions :\n1. Ouvrez ce lien dans votre navigateur\n2. Entrez le code d'accès\n3. Vos données se synchronisent automatiquement ☁\n\n✝ Les Églises Salem v${VER}`;
+  const tout=`⛪ ${eg.nom}\n\n🔗 Lien d'accès :\n${lien}\n\n🔑 Code d'accès : ${eg.code}\n\n📱 Instructions :\n1. Ouvrez ce lien dans votre navigateur\n2. Entrez le code d'accès\n3. Vos données se synchronisent automatiquement ☁\n\n✝ Les Églises Salem v${VER}`;
   return<Modl title={"🔗 Accès — "+eg.nom} onClose={onClose} wide>
     {eg.photo&&<div style={{textAlign:"center",marginBottom:11}}><img src={eg.photo} alt="" style={{width:64,height:64,borderRadius:12,objectFit:"cover",border:`2px solid ${C.gold}44`}}/></div>}
     <div style={{background:`${C.gold}0A`,border:`1px solid ${C.gold}33`,borderRadius:12,padding:15,marginBottom:14}}>
@@ -128,7 +180,7 @@ function ModalLien({eg,onClose}){
         <button onClick={()=>{navigator.clipboard?.writeText(lien);setC1(true);setTimeout(()=>setC1(false),2000);}} style={{padding:"7px 11px",background:c1?`${C.ok}22`:`${C.blue}22`,border:`1px solid ${c1?C.ok:C.blue}44`,borderRadius:8,color:c1?C.ok:C.blue,cursor:"pointer",fontSize:10,fontWeight:700,fontFamily:"inherit",flexShrink:0}}>{c1?"✅ Copié":"📋 Copier"}</button>
       </div>
       <div style={{fontSize:9,color:C.gray,fontWeight:700,letterSpacing:1,marginBottom:6}}>🔑 CODE D'ACCÈS</div>
-      <div style={{background:C.bg,border:`2px solid ${C.gold}55`,borderRadius:8,padding:"11px",fontSize:20,color:C.gold,fontWeight:800,letterSpacing:5,textAlign:"center"}}>{eg.password}</div>
+      <div style={{background:C.bg,border:`2px solid ${C.gold}55`,borderRadius:8,padding:"11px",fontSize:20,color:C.gold,fontWeight:800,letterSpacing:5,textAlign:"center"}}>{eg.code}</div>
     </div>
     <div style={{fontSize:10,color:C.gray,background:`${C.blue}08`,border:`1px solid ${C.blue}22`,borderRadius:8,padding:"9px 12px",marginBottom:14,lineHeight:1.7}}>📋 Partagez ce lien avec le responsable. Il ouvre le lien dans son navigateur et entre le code d'accès. Les données se synchronisent automatiquement ☁</div>
     <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:7}}>
@@ -482,11 +534,12 @@ function SystEglise({egId,egNom,onBack,showCP}){
         {page==="localisation"&&<Localisation data={data} save={save}/>}
       </div>
     </div>
-    {cp&&<ChgPass actuel="" onSave={()=>{}} onClose={()=>setCp(false)}/>}
+    
   </div>;
 }
 
 function Parametres({cfg,saveCfg,setLienModal,allData}){
+  const[cpOpen,setCpOpen]=useState(false);
   const[tab,setTab]=useState("general");const[notif,setNotif]=useState(cfg.parametres?.notifications||{email:false,whatsapp:false,emailAddr:""});const[saved,setSaved]=useState(false);
   const saveNotif=async()=>{const nc={...cfg,parametres:{...cfg.parametres,notifications:notif}};await saveCfg(nc);setSaved(true);setTimeout(()=>setSaved(false),2000);};
   const TABS=[{k:"general",l:"⚙ Général"},{k:"eglises",l:"⛪ Églises"},{k:"contacts",l:"📞 Contacts"},{k:"notif",l:"🔔 Notifications"},{k:"securite",l:"🔐 Sécurité"},{k:"systeme",l:"🛠 Système"}];
@@ -497,7 +550,7 @@ function Parametres({cfg,saveCfg,setLienModal,allData}){
     </div>
     {tab==="general"&&<div style={{display:"grid",gap:12}}>
       <Card style={{padding:18}}><div style={{fontSize:12,fontWeight:800,color:C.gold,marginBottom:12}}>ℹ Informations du Système</div>
-        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>{[["Version","v"+VER],["Nom","Les Églises Salem"],["Cloud","Firebase Realtime DB"],["Mot de passe mère",cfg.password],["Nombre d'églises",cfg.eglises.length],["Total membres",allData.reduce((s,d)=>s+(d?.membres?.length||0),0)]].map(([k,v])=><div key={k} style={{background:`${C.gold}08`,border:`1px solid ${C.gold}16`,borderRadius:8,padding:"10px 12px"}}><div style={{fontSize:8,color:C.gray,marginBottom:2,letterSpacing:1}}>{k.toUpperCase()}</div><div style={{fontSize:11,fontWeight:700,color:C.w}}>{v}</div></div>)}</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>{[["Version","v"+VER],["Nom","Les Églises Salem"],["Cloud","Firebase Realtime DB"],["Compte administrateur",(fb().auth.currentUser&&fb().auth.currentUser.email)||"—"],["Nombre d'églises",cfg.eglises.length],["Total membres",allData.reduce((s,d)=>s+(d?.membres?.length||0),0)]].map(([k,v])=><div key={k} style={{background:`${C.gold}08`,border:`1px solid ${C.gold}16`,borderRadius:8,padding:"10px 12px"}}><div style={{fontSize:8,color:C.gray,marginBottom:2,letterSpacing:1}}>{k.toUpperCase()}</div><div style={{fontSize:11,fontWeight:700,color:C.w}}>{v}</div></div>)}</div>
       </Card>
       <Card style={{padding:18}}><div style={{fontSize:12,fontWeight:800,color:C.gold,marginBottom:10}}>🔄 Mise à jour</div>
         <div style={{fontSize:10,color:C.gray,lineHeight:1.7,marginBottom:11}}>Version actuelle : <strong style={{color:C.gold}}>v{VER}</strong>. Pour mettre à jour, téléchargez le nouveau fichier HTML et remplacez l'ancien. Toutes vos données restent dans Firebase Cloud.</div>
@@ -509,10 +562,10 @@ function Parametres({cfg,saveCfg,setLienModal,allData}){
         {cfg.eglises.length===0&&<div style={{color:C.gray,textAlign:"center",padding:18,fontSize:11}}>Aucune église enregistrée</div>}
         {cfg.eglises.map((eg,i)=><div key={eg.id} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 0",borderBottom:i<cfg.eglises.length-1?`1px solid ${C.gold}11`:"none"}}>
           {eg.photo?<img src={eg.photo} alt="" style={{width:32,height:32,borderRadius:7,objectFit:"cover"}}/>:<div style={{width:32,height:32,borderRadius:7,background:`linear-gradient(135deg,${C.gD},${C.gold})`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:14,flexShrink:0}}>⛪</div>}
-          <div style={{flex:1,minWidth:0}}><div style={{fontWeight:700,fontSize:11,color:C.gold,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{eg.nom}</div><div style={{fontSize:9,color:C.gray}}>{eg.ville} · Code: <span style={{color:C.gold,fontWeight:700}}>{eg.password}</span></div><div style={{fontSize:9,color:allData[i]?.membres?.length?C.ok:C.gray}}>{allData[i]?.membres?.length||0} membre(s)</div></div>
+          <div style={{flex:1,minWidth:0}}><div style={{fontWeight:700,fontSize:11,color:C.gold,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{eg.nom}</div><div style={{fontSize:9,color:C.gray}}>{eg.ville} · Code: <span style={{color:C.gold,fontWeight:700}}>{eg.code}</span></div><div style={{fontSize:9,color:allData[i]?.membres?.length?C.ok:C.gray}}>{allData[i]?.membres?.length||0} membre(s)</div></div>
           <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
             <Btn onClick={()=>setLienModal(eg)} v="blue" sm>🔗 Lien</Btn>
-            <Btn onClick={()=>{const pass=prompt("Nouveau code pour "+eg.nom+" :");if(!pass||pass.length<4)return;saveCfg({...cfg,eglises:cfg.eglises.map(e=>e.id===eg.id?{...e,password:pass}:e)});}} v="orange" sm>🔑 Code</Btn>
+            <Btn onClick={async()=>{const pass=prompt("Nouveau code pour "+eg.nom+" (6 caractères minimum) :");if(!pass)return;if(pass.length<6){alert("Code trop court (6 caractères minimum).");return;}try{await applyChurchCode(cfg,saveCfg,eg,pass);alert("Code mis à jour. L'ancien code ne fonctionne plus.");}catch(e){alert("Erreur : "+((e&&e.message)||"échec"));}}} v="orange" sm>🔑 Code</Btn>
           </div>
         </div>)}
       </Card>
@@ -555,9 +608,9 @@ function Parametres({cfg,saveCfg,setLienModal,allData}){
     </Card>}
     {tab==="securite"&&<Card style={{padding:18}}><div style={{fontSize:12,fontWeight:800,color:C.gold,marginBottom:12}}>🔐 Sécurité</div>
       <div style={{background:`${C.gold}08`,border:`1px solid ${C.gold}22`,borderRadius:10,padding:"13px 14px",marginBottom:12}}>
-        <div style={{fontWeight:700,fontSize:11,color:C.w,marginBottom:4}}>🔑 Mot de passe Système Mère</div>
-        <div style={{fontSize:9,color:C.gray,marginBottom:10}}>Actuel : <span style={{color:C.gold,fontWeight:700}}>{cfg.password}</span></div>
-        <ChgPass actuel={cfg.password} onSave={async np=>{await saveCfg({...cfg,password:np});}} onClose={()=>{}}/>
+        <div style={{fontWeight:700,fontSize:11,color:C.w,marginBottom:4}}>🔑 Mot de passe administrateur</div>
+        <div style={{fontSize:9,color:C.gray,marginBottom:10}}>Connecté : <span style={{color:C.gold,fontWeight:700}}>{(fb().auth.currentUser&&fb().auth.currentUser.email)||"—"}</span></div>
+        <Btn onClick={()=>setCpOpen(true)} v="gold">🔑 Changer mon mot de passe</Btn>{cpOpen&&<ChgPass onSave={(o,n)=>fb().changePw(o,n)} onClose={()=>setCpOpen(false)}/>}
       </div>
       <div style={{background:`${C.err}08`,border:`1px solid ${C.err}22`,borderRadius:9,padding:"11px 13px"}}>
         <div style={{fontSize:10,fontWeight:700,color:C.err,marginBottom:6}}>⚠ Conseils de Sécurité</div>
@@ -658,24 +711,48 @@ function GestionEglises({cfg,saveCfg,openLien}){
   const genPass=useCallback(()=>setF(p=>({...p,password:genPw()})),[]);
   const removePhoto=useCallback(()=>setF(p=>({...p,photo:""})),[]);
 
+  const[busy,setBusy]=useState(false);
   const creer=async()=>{
     if(!form.nom)return alert("Le nom est obligatoire.");
-    const id=uid();const pw=form.password||genPw();
-    const eg={id,nom:form.nom,ville:form.ville||"",responsable:form.responsable||"",
-      contact:form.contact||"",password:pw,dateCree:new Date().toLocaleDateString("fr-FR"),
-      adresse:form.adresse||"",telephone:form.telephone||"",email:form.email||"",photo:form.photo||""};
-    await saveCfg({...cfg,eglises:[...cfg.eglises,eg]});
-    await fSet("eglises/"+id+"/data",egVide(form.nom));
-    setModal(false);setF({});setLienAuto(eg);
+    const code=form.password||genPw();
+    if(code.length<6)return alert("Le code d'accès doit contenir au moins 6 caractères.");
+    setBusy(true);
+    try{
+      const id=uid();
+      const eg={id,nom:form.nom,ville:form.ville||"",responsable:form.responsable||"",contact:form.contact||"",code,dateCree:new Date().toLocaleDateString("fr-FR"),adresse:form.adresse||"",telephone:form.telephone||"",email:form.email||"",photo:form.photo||""};
+      const{uid:ownerUid,email:authEmail}=await provisionChurch(id,code);
+      eg.authEmail=authEmail;
+      await fSet("eglises/"+id+"/ownerUid",ownerUid);
+      await fSet("eglises/"+id+"/data",egVide(form.nom));
+      await fSet("public/eglises/"+id,{nom:eg.nom,authEmail});
+      await saveCfg({...cfg,eglises:[...cfg.eglises,eg]});
+      setModal(false);setF({});setLienAuto(eg);
+    }catch(e){alert("Erreur : "+((e&&e.message)||"création impossible"));}
+    setBusy(false);
   };
   const modifier=async()=>{
-    await saveCfg({...cfg,eglises:cfg.eglises.map(e=>e.id===editEg.id?{...e,...form}:e)});
-    setEditEg(null);setF({});
+    setBusy(true);
+    try{
+      const upd={...editEg,...form};delete upd.password;
+      if(form.password&&form.password!==editEg.code){
+        if(form.password.length<6){alert("Le code doit contenir au moins 6 caractères.");setBusy(false);return;}
+        const{uid:ownerUid,email}=await provisionChurch(editEg.id,form.password);
+        await fSet("eglises/"+editEg.id+"/ownerUid",ownerUid);
+        upd.code=form.password;upd.authEmail=email;
+      }
+      if(upd.authEmail)await fSet("public/eglises/"+editEg.id,{nom:upd.nom,authEmail:upd.authEmail});
+      await saveCfg({...cfg,eglises:cfg.eglises.map(e=>e.id===editEg.id?upd:e)});
+      setEditEg(null);setF({});
+    }catch(e){alert("Erreur : "+((e&&e.message)||"modification impossible"));}
+    setBusy(false);
   };
   const suppr=async id=>{
     if(!window.confirm("Supprimer cette église et toutes ses données ?"))return;
-    await saveCfg({...cfg,eglises:cfg.eglises.filter(e=>e.id!==id)});
-    await fDel("eglises/"+id);
+    try{
+      await saveCfg({...cfg,eglises:cfg.eglises.filter(e=>e.id!==id)});
+      await fDel("eglises/"+id);
+      await fDel("public/eglises/"+id);
+    }catch(e){alert("Suppression impossible : "+((e&&e.message)||"erreur"));}
   };
 
   return <div>
@@ -702,12 +779,12 @@ function GestionEglises({cfg,saveCfg,openLien}){
               <div style={{fontSize:9,color:C.gray,marginTop:2}}>{eg.ville} {eg.responsable?"· "+eg.responsable:""} · {eg.dateCree}</div>
               <div style={{marginTop:5,display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"}}>
                 <span style={{fontSize:8,color:C.gray}}>Code :</span>
-                <span style={{fontSize:12,color:C.gold,fontWeight:800,background:`${C.gold}14`,padding:"1px 10px",borderRadius:20,letterSpacing:2}}>{eg.password}</span>
+                <span style={{fontSize:12,color:C.gold,fontWeight:800,background:`${C.gold}14`,padding:"1px 10px",borderRadius:20,letterSpacing:2}}>{eg.code}</span>
               </div>
             </div>
             <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
               <Btn onClick={()=>openLien(eg)} v="gold" sm>🔗 Lien & Code</Btn>
-              <button onClick={()=>{setEditEg(eg);setF({...eg});}} style={{padding:"4px 8px",background:`${C.gold}14`,border:`1px solid ${C.gold}44`,borderRadius:6,color:C.gold,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit"}}>✏</button>
+              <button onClick={()=>{setEditEg(eg);setF({...eg,password:eg.code});}} style={{padding:"4px 8px",background:`${C.gold}14`,border:`1px solid ${C.gold}44`,borderRadius:6,color:C.gold,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit"}}>✏</button>
               <button onClick={()=>suppr(eg.id)} style={{padding:"4px 8px",background:`${C.err}14`,border:`1px solid ${C.err}44`,borderRadius:6,color:C.err,cursor:"pointer",fontSize:11,fontWeight:700,fontFamily:"inherit"}}>🗑</button>
             </div>
           </div>
@@ -717,14 +794,14 @@ function GestionEglises({cfg,saveCfg,openLien}){
     {modal&&<Modl title="Enregistrer une Église" onClose={()=>setModal(false)} wide>
       <FormulaireEglise form={form} setField={setField} upPhoto={upPhoto} genPass={genPass} removePhoto={removePhoto}/>
       <div style={{display:"flex",gap:8,marginTop:4}}>
-        <Btn onClick={creer}>✓ ENREGISTRER & GÉNÉRER LE LIEN</Btn>
+        <Btn onClick={creer} disabled={busy}>✓ ENREGISTRER & GÉNÉRER LE LIEN</Btn>
         <Btn onClick={()=>setModal(false)} v="outline">ANNULER</Btn>
       </div>
     </Modl>}
     {editEg&&<Modl title="Modifier l'Église" sub={editEg.nom} onClose={()=>setEditEg(null)} wide>
       <FormulaireEglise form={form} setField={setField} upPhoto={upPhoto} genPass={genPass} removePhoto={removePhoto}/>
       <div style={{display:"flex",gap:8,marginTop:4}}>
-        <Btn onClick={modifier}>✓ ENREGISTRER</Btn>
+        <Btn onClick={modifier} disabled={busy}>✓ ENREGISTRER</Btn>
         <Btn onClick={()=>setEditEg(null)} v="outline">ANNULER</Btn>
       </div>
     </Modl>}
@@ -791,12 +868,32 @@ function CarteHaiti({cfg}){
 
 const NAV_M=[{id:"dashboard",l:"Tableau de Bord",ic:"◈"},{id:"eglises",l:"Gestion des Églises",ic:"⛪"},{id:"rapport",l:"Rapport Global",ic:"📊"},{id:"carte",l:"Carte — Haïti",ic:"🗺"},{id:"parametres",l:"Paramètres",ic:"⚙"}];
 
-function AppMere(){
+function AppMere({onLogout}){
   const{cfg,saveCfg,online}=useMaster();
+  const[mig,setMig]=useState(null);
   const[page,setPage]=useState("dashboard");const[egVue,setEgVue]=useState(null);const[cp,setCp]=useState(false);const[lienM,setLienM]=useState(null);const[mob,setMob]=useState(window.innerWidth<700);const[menu,setMenu]=useState(false);const[allData,setAllData]=useState([]);
   useEffect(()=>{const h=()=>setMob(window.innerWidth<700);window.addEventListener("resize",h);return()=>window.removeEventListener("resize",h);},[]);
   useEffect(()=>{if(!cfg)return;const us=cfg.eglises.map((eg,i)=>fSub("eglises/"+eg.id+"/data",v=>{setAllData(p=>{const n=[...p];n[i]=v||egVide(eg.nom);return n;});}));return()=>us.forEach(u=>u());},[cfg?.eglises?.length]);
   if(!cfg)return<Splash/>;
+  const legacy=cfg.eglises.filter(e=>!e.authEmail);
+  const migrate=async()=>{
+    setMig("run");
+    const nc={...cfg,eglises:[...cfg.eglises]};const fails=[];const changed=[];
+    for(let i=0;i<nc.eglises.length;i++){
+      const eg=nc.eglises[i];
+      if(eg.authEmail)continue;
+      try{
+        let code=eg.code||"";
+        if(code.length<6){code=genPw();changed.push(eg.nom+" : nouveau code "+code);}
+        const{uid:ownerUid,email}=await provisionChurch(eg.id,code);
+        await fSet("eglises/"+eg.id+"/ownerUid",ownerUid);
+        await fSet("public/eglises/"+eg.id,{nom:eg.nom,authEmail:email});
+        nc.eglises[i]={...eg,code,authEmail:email};
+      }catch(e){fails.push(eg.nom+" : "+((e&&e.message)||"erreur"));}
+    }
+    try{await saveCfg(nc);}catch(e){fails.push("Sauvegarde : "+((e&&e.message)||"erreur"));}
+    setMig(fails.length||changed.length?[...fails,...changed].join("\n"):"ok");
+  };
   const goTo=id=>{setPage(id);setEgVue(null);if(mob)setMenu(false);};
   return<div style={{display:"flex",height:"100vh",background:C.bg,fontFamily:"Georgia,'Times New Roman',serif",color:C.w,overflow:"hidden"}}>
     {mob&&menu&&<div onClick={()=>setMenu(false)} style={{position:"fixed",inset:0,zIndex:150,background:"rgba(0,0,0,.75)"}}/>}
@@ -818,12 +915,14 @@ function AppMere(){
       </nav>
       <div style={{padding:"4px 4px",borderTop:`1px solid ${C.gold}11`}}>
         <button onClick={()=>setCp(true)} style={{width:"100%",padding:"5px 8px",marginBottom:3,borderRadius:7,background:"transparent",border:`1px solid ${C.gold}33`,color:C.gold,cursor:"pointer",fontSize:8,fontWeight:700,fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>🔑 Changer mot de passe</button>
-        <button onClick={()=>window.location.reload()} style={{width:"100%",padding:"6px",borderRadius:7,background:"transparent",border:`1px solid ${C.err}44`,color:C.err,cursor:"pointer",fontSize:8,fontWeight:700,fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>🚪 Se déconnecter</button>
+        <button onClick={onLogout} style={{width:"100%",padding:"6px",borderRadius:7,background:"transparent",border:`1px solid ${C.err}44`,color:C.err,cursor:"pointer",fontSize:8,fontWeight:700,fontFamily:"inherit",display:"flex",alignItems:"center",gap:5}}>🚪 Se déconnecter</button>
       </div>
     </div>
     <div style={{flex:1,overflowY:"auto",display:"flex",flexDirection:"column"}}>
       {mob&&<div style={{display:"flex",alignItems:"center",gap:8,padding:"9px 11px",borderBottom:`1px solid ${C.gold}22`,background:C.bg2,flexShrink:0}}><button onClick={()=>setMenu(o=>!o)} style={{background:"transparent",border:"none",color:C.gold,fontSize:17,cursor:"pointer"}}>☰</button><div style={{fontSize:10,fontWeight:800,color:C.gold,flex:1}}>Les Églises Salem — Système Mère</div><CB online={online}/></div>}
       <div style={{flex:1,padding:mob?"10px":"18px",overflowY:"auto"}}>
+        {legacy.length>0&&<div style={{background:`${C.ora}18`,border:`1px solid ${C.ora}66`,borderRadius:12,padding:"12px 15px",marginBottom:14,display:"flex",alignItems:"center",gap:12,flexWrap:"wrap"}}><div style={{flex:1,minWidth:200,fontSize:11,color:C.w,lineHeight:1.6}}>⚠ <strong>{legacy.length} église(s)</strong> utilisent encore l'ancien accès non sécurisé. Sécurisez-les pour que chaque église ait un vrai compte protégé.</div><Btn onClick={migrate} disabled={mig==="run"} v="orange" sm>{mig==="run"?"Sécurisation…":"🔒 Sécuriser maintenant"}</Btn></div>}
+        {mig&&mig!=="run"&&<div style={{background:mig==="ok"?`${C.ok}18`:`${C.err}18`,border:`1px solid ${mig==="ok"?C.ok:C.err}66`,borderRadius:12,padding:"12px 15px",marginBottom:14,fontSize:11,color:C.w,whiteSpace:"pre-wrap",lineHeight:1.6}}>{mig==="ok"?"✅ Toutes les églises sont sécurisées.":"Résultat de la sécurisation :\n"+mig+"\n\nSi un nouveau code a été créé, repartagez le lien et le code à ce responsable."}</div>}
         {egVue?<SystEglise egId={egVue.id} egNom={egVue.nom} onBack={()=>setEgVue(null)} showCP={false}/>
         :page==="dashboard"?<DashMere cfg={cfg} allData={allData} online={online} onVoir={eg=>setEgVue(eg)} onCP={()=>setCp(true)} openLien={setLienM}/>
         :page==="eglises"?<GestionEglises cfg={cfg} saveCfg={saveCfg} openLien={setLienM}/>
@@ -834,20 +933,33 @@ function AppMere(){
       </div>
     </div>
     {lienM&&<ModalLien eg={lienM} onClose={()=>setLienM(null)}/>}
-    {cp&&<ChgPass actuel={cfg.password} onSave={async np=>{await saveCfg({...cfg,password:np});}} onClose={()=>setCp(false)}/>}
+    {cp&&<ChgPass onSave={(o,n)=>fb().changePw(o,n)} onClose={()=>setCp(false)}/>}
   </div>;
 }
 
 function AppRoot(){
-  const[fbOk,setFbOk]=useState(!!window.__FB);const[mode,setMode]=useState(null);const[egCfg,setEgCfg]=useState(null);const[masterPw,setMasterPw]=useState(MPW);const[loading,setLoading]=useState(false);
+  const[fbOk,setFbOk]=useState(!!window.__FB);
+  const[user,setUser]=useState(undefined);
+  const[pub,setPub]=useState(undefined);
+  const[errMsg,setErrMsg]=useState("");
+  const egId=new URLSearchParams(window.location.search).get("eglise");
   useEffect(()=>{if(fbOk)return;const h=()=>setFbOk(true);window.addEventListener("fb-ok",h);return()=>window.removeEventListener("fb-ok",h);},[fbOk]);
-  useEffect(()=>{if(!fbOk)return;const params=new URLSearchParams(window.location.search);const egId=params.get("eglise");if(egId){setLoading(true);fGet("master").then(md=>{setMasterPw(md?.password||MPW);const eg=md?.eglises?.find(e=>e.id===egId);if(eg)setEgCfg(eg);setLoading(false);});}else{fGet("master/password").then(pw=>{if(pw)setMasterPw(pw);});}},[fbOk]);
-  if(!fbOk||loading)return<Splash/>;
-  if(egCfg){if(mode==="eglise")return<SystEglise egId={egCfg.id} egNom={egCfg.nom} onBack={()=>setMode(null)} showCP={true}/>;return<Login egCfg={egCfg} masterPw={null} onEglise={()=>setMode("eglise")} onMaster={null}/>;}
-  if(mode==="master")return<AppMere/>;
-  return<Login masterPw={masterPw} egCfg={null} onMaster={()=>setMode("master")} onEglise={null}/>;
+  useEffect(()=>{if(!fbOk)return;return fb().onAuth(u=>setUser(u||null));},[fbOk]);
+  useEffect(()=>{if(!fbOk||!egId)return;fGet("public/eglises/"+egId).then(p=>setPub(p||null)).catch(()=>setPub(null));},[fbOk,egId]);
+  useEffect(()=>{const h=e=>{setErrMsg((e.detail)||"Erreur");setTimeout(()=>setErrMsg(""),7000);};window.addEventListener("salem-error",h);return()=>window.removeEventListener("salem-error",h);},[]);
+  const logout=async()=>{try{await fb().signOut();}catch(e){}clearCaches();setUser(null);};
+  let view;
+  if(!fbOk||user===undefined||(egId&&pub===undefined))view=<Splash/>;
+  else if(egId){
+    if(!pub)view=<div style={{minHeight:"100vh",background:C.bg,color:C.w,display:"flex",alignItems:"center",justifyContent:"center",padding:24,textAlign:"center",fontFamily:"Georgia,serif",fontSize:14,lineHeight:1.7}}>Cette église n'est pas (encore) activée ou le lien est incorrect.<br/>Contactez l'administrateur.</div>;
+    else if(user&&user.email===pub.authEmail)view=<SystEglise egId={egId} egNom={pub.nom} onBack={logout} showCP={false}/>;
+    else view=<Login egCfg={pub} onSuccess={u=>setUser(u)}/>;
+  }else{
+    if(user&&user.uid===ADMIN_UID)view=<AppMere onLogout={logout}/>;
+    else view=<Login egCfg={null} onSuccess={u=>setUser(u)}/>;
+  }
+  return<>{view}{errMsg&&<div style={{position:"fixed",left:12,right:12,bottom:14,zIndex:999,background:C.err,color:"#fff",padding:"10px 14px",borderRadius:10,fontSize:12,fontWeight:700,textAlign:"center",boxShadow:"0 6px 24px #0008"}}>⚠ {errMsg}</div>}</>;
 }
-
 ReactDOM.createRoot(document.getElementById("root")).render(<AppRoot/>);
 </script>
 </body>
